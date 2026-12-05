@@ -116,15 +116,21 @@ updatedtoday(void)
 	return d >= 0 && d < COOLDOWNSECS;
 }
 
-int
-main(void)
+static time_t
+nextretry(time_t prev)
 {
-	static char *const cmdreboot[] = CMDREBOOT;
-	static char *const cmdupdate[] = CMDUPDATE;
-	struct sigaction sa;
 	struct timespec ts;
-	time_t closedsince, retryafter;
-	int needsreboot;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
+		return prev;
+
+	return ts.tv_sec + RETRYSECS;
+}
+
+static void
+setupsignals(void)
+{
+	struct sigaction sa;
 
 	memset(&sa, 0, sizeof(sa));
 	sigemptyset(&sa.sa_mask);
@@ -134,6 +140,34 @@ main(void)
 		err(1, "sigaction");
 	if (sigaction(SIGTERM, &sa, NULL) < 0)
 		err(1, "sigaction");
+}
+
+static void
+tryupdate(char *const cmdupdate[], char *const cmdreboot[], time_t *retryafter, int *needsreboot)
+{
+	if (run(cmdupdate) < 0 || markupdated() < 0) {
+		if (running)
+			*retryafter = nextretry(*retryafter);
+		return;
+	}
+	if (!running)
+		return;
+	if (aconline() && lidclosed())
+		run(cmdreboot);
+	else
+		*needsreboot = 1;
+}
+
+int
+main(void)
+{
+	static char *const cmdreboot[] = CMDREBOOT;
+	static char *const cmdupdate[] = CMDUPDATE;
+	struct timespec ts;
+	time_t closedsince, retryafter;
+	int needsreboot;
+
+	setupsignals();
 
 	closedsince = -1;
 	needsreboot = 0;
@@ -156,19 +190,9 @@ main(void)
 		}
 		if (ts.tv_sec < retryafter || updatedtoday())
 			continue;
-		if (run(cmdupdate) < 0 || markupdated() < 0) {
-			if (!running)
-				break;
-			if (clock_gettime(CLOCK_MONOTONIC, &ts) >= 0)
-				retryafter = ts.tv_sec + RETRYSECS;
-			continue;
-		}
+		tryupdate(cmdupdate, cmdreboot, &retryafter, &needsreboot);
 		if (!running)
 			break;
-		if (aconline() && lidclosed())
-			run(cmdreboot);
-		else
-			needsreboot = 1;
 	}
 
 	return 0;
